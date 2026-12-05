@@ -26,5 +26,6 @@ $snapshot = @'
 from huggingface_hub import snapshot_download
 snapshot_download("FunAudioLLM/Fun-CosyVoice3-0.5B-2512", revision="29e01c4e8d000f4bcd70751be16fa94bf3d85a18", local_dir="runtime/model", allow_patterns=["CosyVoice-BlankEN/*","cosyvoice3.yaml","llm.pt","flow.pt","hift.pt","campplus.onnx","speech_tokenizer_v3.onnx"])
 '@
-Invoke-Checked $python @('-c',$snapshot)
+$snapshot | & $python -
+if ($LASTEXITCODE -ne 0) { throw 'Model download failed.' }
 Write-Host 'CosyVoice installed. main.py starts the local service on demand.'

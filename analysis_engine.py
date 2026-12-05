@@ -123,7 +123,12 @@ def materialize(data, lines):
         if not valid_name(speaker) or not isinstance(instruction, str) or not 0 < len(instruction.strip()) <= 300:
             raise ValueError("speaker 或 instruct 缺失或过长")
         for group in blocks(lines[start:end], 240):
-            result.append(dict(speaker=speaker.strip(), instruct=instruction.strip(), text="".join(group)))
+            speech = group[0]
+            for phrase in group[1:]:
+                if speech[-1].isascii() and phrase[0].isascii() and phrase[0].isalnum():
+                    speech += " "
+                speech += phrase
+            result.append(dict(speaker=speaker.strip(), instruct=instruction.strip(), text=speech))
         start = end
     if start != len(lines):
         raise ValueError("最后一行必须覆盖原文末尾")

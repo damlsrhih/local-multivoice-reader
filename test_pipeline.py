@@ -24,6 +24,7 @@ from tts_client import ffmpeg
 class Fixture(BaseHTTPRequestHandler):
     calls = 0
     scripts = 0
+    stop_after_first_line = False
 
     def log_message(self, *_):
         pass
@@ -48,6 +49,9 @@ class Fixture(BaseHTTPRequestHandler):
             type(self).calls += 1
             if self.calls == 1:
                 self.send_error(503)
+                return
+            if self.calls == 3 and self.stop_after_first_line:
+                self.send_error(422)
                 return
             body = b"".join(struct.pack("<h", int(6000*math.sin(i/9))) for i in range(RATE))
             if self.calls % 2:
@@ -75,6 +79,7 @@ class PipelineTests(unittest.TestCase):
         fallback = "第一章\n甲\n第二章\n乙\n第一章\n丙"
         self.assertEqual(len(volumes(fallback)), 2)
         self.assertEqual(len(volumes("第一章\n" + "字"*100001 + "\n第二章\n乙")), 2)
+        self.assertEqual(len(chapters("第一卷春天\n第一章风起\n甲\n第二章故人\n乙")), 2)
         self.assertEqual(decode(fallback.encode("gbk"))[0], fallback)
         self.assertEqual([silence("甲", "甲"), silence("甲","乙"), silence("乙","旁白")],
                          [0, 12000, 16800])
@@ -90,6 +95,7 @@ class PipelineTests(unittest.TestCase):
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         Fixture.calls = Fixture.scripts = 0
+        Fixture.stop_after_first_line = True
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "reader"
             root.mkdir()
@@ -116,7 +122,12 @@ class PipelineTests(unittest.TestCase):
             cmd("git","config","user.name","Test")
             cmd("git","config","user.email","test@example.invalid")
             cmd("git","remote","add","origin",str(remote))
+            aborted = cmd(sys.executable,"main.py","--limit","1","--no-sync",check=False)
+            self.assertNotEqual(aborted.returncode, 0)
+            self.assertEqual(len(list((root/"workspace/jobs").glob("*/wav/*.wav"))), 1)
+            before = Fixture.scripts
             cmd(sys.executable,"main.py","--limit","1","--no-sync")
+            self.assertEqual((Fixture.calls, Fixture.scripts), (4, before))
             self.assertEqual(len(list((root/"dist_audio").glob("*/batch.json"))),1)
             cmd(sys.executable,"main.py","--limit","1")
             batches = sorted((root/"dist_audio").glob("*/batch.json"))

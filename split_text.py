@@ -8,7 +8,7 @@ from zipfile import ZipFile
 from common import ROOT, WORK, digest, read_json, save, write_bytes
 
 NUM = r"[零〇一二两三四五六七八九十百千万\d]+"
-VOLUME = re.compile(rf"^(第\s*{NUM}\s*[卷篇]|Vol\.\s*\d+|短篇集|短篇)(?=$|[\s：:·\-]|第)", re.I)
+VOLUME = re.compile(rf"^(第\s*{NUM}\s*[卷篇](?![、，。！？])|Vol\.\s*\d+|短篇集(?=$|\s)|短篇(?=$|\s))", re.I)
 CHAPTER = re.compile(rf"^(?:第\s*({NUM})\s*[章节回]|Chapter\s+(\d+)|序章|楔子|前言|终章|尾声|后记|附录)(?=$|[\s：:·\-])", re.I)
 
 
@@ -70,17 +70,21 @@ def headings(text):
         if len(title) <= 100:
             vol = VOLUME.match(title)
             chap = CHAPTER.match(title)
+            if not chap and not re.search(r"[。！？，；、]", title):
+                chap = re.match(rf"^第\s*({NUM})\s*章(?=[\u3400-\u9fff])", title)
             if vol or chap:
                 key = re.sub(r"\s+", "", vol[1]).casefold() if vol else None
-                number = chapter_number(chap[1] or chap[2]) if chap else None
+                number = chapter_number(next((g for g in chap.groups() if g), None)) if chap else None
                 yield offset, title, key, number
         offset += len(line)
 
 
 def chapters(text):
     markers = list(headings(text))
-    if len(markers) > 1 and VOLUME.fullmatch(markers[0][1]) and not markers[1][2]:
-        markers = markers[1:]
+    if len(markers) > 1 and markers[0][2] and not markers[1][2]:
+        header = text[markers[0][0]:markers[1][0]].strip()
+        if header == markers[0][1]:
+            markers = markers[1:]
     if not markers:
         return [("正文", text)]
     starts = [0] + [h[0] for h in markers[1:]] + [len(text)]

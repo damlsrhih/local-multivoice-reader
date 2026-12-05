@@ -60,8 +60,8 @@ def balanced(groups, cap):
     return packs[::-1]
 
 
-def packs(clips):
-    cap = int(MAX_BYTES * RATE / BYTES_PER_SECOND)
+def packs(clips, bytes_per_second=BYTES_PER_SECOND):
+    cap = int((MAX_BYTES-4096) * RATE / bytes_per_second)
     chapters = []
     for _, items in groupby(clips, key=lambda c: c.chapter):
         group = list(items)
@@ -98,6 +98,7 @@ def render(clips, staging, volume_name):
     staging.mkdir(parents=True, exist_ok=True)
     pending = packs(clips)
     outputs = []
+    refinements = 0
     with tempfile.TemporaryDirectory(dir=staging.parent) as tmp:
         while pending:
             group = pending.pop(0)
@@ -105,6 +106,16 @@ def render(clips, staging, volume_name):
             path = staging / name
             encode(group, path, Path(tmp))
             size = path.stat().st_size
+            seconds = sum(c.length for c in group)/RATE
+            if not MIN_BYTES <= size <= MAX_BYTES and refinements < 2 and (pending or size > MAX_BYTES):
+                # The native AAC encoder spends fewer bits on pauses. Use the
+                # actual muxed bytes to regroup the still-unpublished chapters.
+                remaining = group + [c for pack in pending for c in pack]
+                corrected = packs(remaining, size/seconds * 1.01)
+                if len(corrected[0]) != len(group):
+                    pending = corrected
+                    refinements += 1
+                    continue
             if size > MAX_BYTES:
                 if len(group) == 1:
                     raise ValueError("单条台词超过 20 MB，请检查 TTS 返回时长。")
@@ -119,5 +130,6 @@ def render(clips, staging, volume_name):
                 pending[0:0] = [group[:cut], group[cut:]]
                 continue
             outputs.append(dict(file=name, bytes=size, first_chapter=group[0].chapter,
-                                last_chapter=group[-1].chapter, seconds=sum(c.length for c in group)/RATE))
+                                last_chapter=group[-1].chapter, seconds=seconds))
+            refinements = 0
     return outputs

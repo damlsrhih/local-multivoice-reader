@@ -1,0 +1,135 @@
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+import requests
+from dotenv import load_dotenv
+
+from analysis_engine import Analyzer, Casting, script
+from audio_post import Clip, render, silence
+from common import DIST, ROOT, STATE, WORK, exclusive, read_json, save
+from git_auto_sync import sync
+from split_text import chapters, import_zip, prepare
+from tts_client import TTSClient, ffmpeg
+
+
+def start_local(url):
+    if url not in ("http://127.0.0.1:9880", "http://localhost:9880"):
+        return
+    try:
+        requests.get(url + "/openapi.json", timeout=2).raise_for_status()
+        return
+    except requests.ConnectionError:
+        pass
+    python = ROOT / "runtime/voice-env/Scripts/python.exe"
+    if not python.exists() or not (ROOT/"runtime/model/llm.pt").exists():
+        raise RuntimeError("本地 9880 端口未启动，请运行 setup_tts.ps1，或在 .env 指定已部署的服务。")
+    with (WORK/"tts-server.log").open("ab") as log:
+        proc = subprocess.Popen([str(python), str(ROOT/"start_tts.py")], cwd=ROOT, stdout=log,
+                                stderr=log, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    for _ in range(240):
+        if proc.poll() is not None:
+            break
+        try:
+            if requests.get(url+"/openapi.json",timeout=2).ok:
+                return
+        except requests.ConnectionError:
+            pass
+        time.sleep(1)
+    raise RuntimeError("CosyVoice 启动失败或超时，详见 workspace/tts-server.log。")
+
+
+def process(volume, book, record, state, engine, client):
+    if "batch" not in record:
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        record.update(status="running", batch=f"batch_{stamp}_{volume['id'][:12]}")
+        save(STATE, state)
+    dest = DIST / record["batch"]
+    job = WORK / "jobs" / volume["id"]
+    audio = job / "wav"
+    if not (dest / "batch.json").exists():
+        cast = Casting(volume["source"])
+        cast.seed(engine, book)
+        body = (ROOT / "queue" / volume["file"]).read_bytes().decode()
+        clips, previous_rows, previous = [], [], None
+        for i, (title, chapter) in enumerate(chapters(body), 1):
+            folder = job / f"ch_{i:04}"
+            print(f"{volume['file']}  {i}/{volume['chapters']}  {title}", flush=True)
+            rows = script(engine, cast, folder, chapter, previous_rows)
+            for row in rows:
+                voice = cast.assign(row["speaker"])
+                path, n = client.clip(row, voice, audio)
+                clips.append(Clip(path, n, silence(previous, row["speaker"]), i))
+                previous = row["speaker"]
+            previous_rows = rows[-4:]
+            record["last_chapter"] = i
+            save(STATE, state)
+        if not clips:
+            raise ValueError("本卷没有可合成的文字。")
+        staging = job / "publishing"
+        if staging.exists():
+            # Only the owned staging directory can contain partial encodes.
+            for part in staging.glob("Vol_*_*.m4a"):
+                part.unlink()
+        parts = render(clips, staging, Path(volume["file"]).stem)
+        save(staging / "batch.json", dict(volume_id=volume["id"], volume=volume["file"], parts=parts))
+        DIST.mkdir(exist_ok=True)
+        staging.rename(dest)
+    record.update(status="done", parts=len(read_json(dest/"batch.json")["parts"]))
+    state["pending_sync"] = True
+    save(STATE, state)
+    if audio.exists() and audio.resolve().parent == job.resolve():
+        shutil.rmtree(audio)
+
+
+def run(args):
+    load_dotenv(ROOT / ".env", override=True)
+    if args.import_zip:
+        import_zip(args.import_zip)
+    queue = prepare()
+    state = read_json(STATE, {"version": 1, "volumes": {}, "pending_sync": False})
+    books = {}
+    for v in queue:
+        books.setdefault(v["source"], []).append(v)
+        state["volumes"].setdefault(v["id"], {"status": "queued", "file": v["file"]})["file"] = v["file"]
+    save(STATE, state)
+    pending = [v for v in queue if state["volumes"][v["id"]]["status"] != "done"]
+    print(f"队列 {len(queue)} 卷，已完成 {len(queue)-len(pending)} 卷，待处理 {len(pending)} 卷。", flush=True)
+    if args.prepare_only:
+        return
+    def flush():
+        if state["pending_sync"] and not args.no_sync:
+            sync()
+            state["pending_sync"] = False
+            save(STATE, state)
+    flush()
+    if pending:
+        engine, client = Analyzer(), TTSClient()
+        ffmpeg()
+        start_local(client.url)
+        for v in pending[:args.limit]:
+            process(v, books[v["source"]], state["volumes"][v["id"]], state, engine, client)
+            flush()
+
+
+if __name__ == "__main__":
+    cli = argparse.ArgumentParser(description="本地多角色有声书流水线")
+    cli.add_argument("--import-zip", type=Path, help="导入 ZIP 中的 TXT，可重复运行")
+    cli.add_argument("--prepare-only", action="store_true", help="仅拆卷并更新队列")
+    cli.add_argument("--limit", type=int, help="本次最多处理的未完成卷数")
+    cli.add_argument("--no-sync", action="store_true", help="生成后暂缓 Git 同步")
+    args = cli.parse_args()
+    if args.limit is not None and args.limit < 1:
+        cli.error("--limit 必须为正整数")
+    try:
+        with exclusive():
+            run(args)
+    except KeyboardInterrupt:
+        sys.exit("已中断。再次运行将读取现有检查点。")
+    except subprocess.CalledProcessError as exc:
+        sys.exit(f"子进程失败 ({exc.returncode}) {(exc.stderr or '')!s}")

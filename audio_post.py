@@ -1,0 +1,123 @@
+import json
+import math
+import re
+import subprocess
+import tempfile
+import wave
+from dataclasses import dataclass
+from itertools import groupby
+from pathlib import Path
+
+from tts_client import RATE, ffmpeg
+
+MIN_BYTES = 15_000_000
+MAX_BYTES = 20_000_000
+BYTES_PER_SECOND = 6120  # AAC at 48 kbit/s plus M4A packet tables; verify actual bytes after encoding.
+
+
+@dataclass(frozen=True)
+class Clip:
+    path: Path
+    frames: int
+    gap: int
+    chapter: int
+
+    @property
+    def length(self):
+        return self.frames + self.gap
+
+
+def silence(previous, current):
+    if not previous or previous == current:
+        return 0
+    return int(RATE * (0.7 if "旁白" in (previous, current) else 0.5))
+
+
+def balanced(groups, cap):
+    """Dynamic programming over chapter or utterance boundaries, in sample frames."""
+    minimum = cap * MIN_BYTES / MAX_BYTES
+    ideal = (minimum + cap) / 2
+    costs = [0.0]
+    parents = []
+    lengths = [sum(c.length for c in g) for g in groups]
+    for end in range(1, len(groups) + 1):
+        total, best, cut = 0, math.inf, end - 1
+        for start in range(end - 1, -1, -1):
+            total += lengths[start]
+            if total > cap and start != end - 1:
+                break
+            cost = costs[start] + ((total - ideal)/ideal)**2 + 20 * (max(minimum-total, 0)/ideal)**2
+            if cost < best:
+                best, cut = cost, start
+        parents.append(cut)
+        costs.append(best)
+    packs = []
+    end = len(groups)
+    while end:
+        start = parents[end-1]
+        packs.append([c for group in groups[start:end] for c in group])
+        end = start
+    return packs[::-1]
+
+
+def packs(clips):
+    cap = int(MAX_BYTES * RATE / BYTES_PER_SECOND)
+    chapters = []
+    for _, items in groupby(clips, key=lambda c: c.chapter):
+        group = list(items)
+        if sum(c.length for c in group) > cap:
+            chapters.extend(balanced([[c] for c in group], cap))
+        else:
+            chapters.append(group)
+    return balanced(chapters, cap)
+
+
+def encode(clips, path, scratch):
+    pcm = scratch / "assembly.wav"
+    with wave.open(str(pcm), "wb") as out:
+        out.setparams((1, 2, RATE, 0, "NONE", ""))
+        for clip in clips:
+            out.writeframesraw(bytes(clip.gap * 2))
+            with wave.open(str(clip.path), "rb") as wav:
+                while data := wav.readframes(65536):
+                    out.writeframesraw(data)
+    base = [ffmpeg(), "-nostdin", "-hide_banner", "-nostats", "-y", "-i", str(pcm)]
+    norm = "loudnorm=I=-16:TP=-1.5:LRA=11"
+    first = subprocess.run(base + ["-af", norm + ":print_format=json", "-f", "null", "-"],
+                           capture_output=True, check=True)
+    report = json.loads(re.findall(rb'\{\s*"input_i".*?\}', first.stderr, re.S)[-1])
+    measured = {"measured_I": "input_i", "measured_TP": "input_tp", "measured_LRA": "input_lra",
+                "measured_thresh": "input_thresh", "offset": "target_offset"}
+    if all(math.isfinite(float(report[k])) for k in measured.values()):
+        norm += ":linear=true" + "".join(f":{k}={report[v]}" for k, v in measured.items())
+    subprocess.run(base + ["-loglevel", "error", "-af", norm, "-ac", "1", "-ar", str(RATE),
+                           "-c:a", "aac", "-b:a", "48k", "-movflags", "+faststart", str(path)], check=True)
+
+
+def render(clips, staging, volume_name):
+    staging.mkdir(parents=True, exist_ok=True)
+    pending = packs(clips)
+    outputs = []
+    with tempfile.TemporaryDirectory(dir=staging.parent) as tmp:
+        while pending:
+            group = pending.pop(0)
+            name = f"{volume_name}_{len(outputs)+1:03d}.m4a"
+            path = staging / name
+            encode(group, path, Path(tmp))
+            size = path.stat().st_size
+            if size > MAX_BYTES:
+                if len(group) == 1:
+                    raise ValueError("单条台词超过 20 MB，请检查 TTS 返回时长。")
+                boundaries = [i for i in range(1, len(group)) if group[i-1].chapter != group[i].chapter]
+                options = set(boundaries or range(1, len(group)))
+                half = sum(c.length for c in group)/2
+                count, best, cut = 0, math.inf, 0
+                for i, clip in enumerate(group[:-1], 1):
+                    count += clip.length
+                    if i in options and abs(count-half) < best:
+                        best, cut = abs(count-half), i
+                pending[0:0] = [group[:cut], group[cut:]]
+                continue
+            outputs.append(dict(file=name, bytes=size, first_chapter=group[0].chapter,
+                                last_chapter=group[-1].chapter, seconds=sum(c.length for c in group)/RATE))
+    return outputs

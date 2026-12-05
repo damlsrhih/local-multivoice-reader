@@ -1,0 +1,142 @@
+"""Offline integration tests, including real FFmpeg and a disposable bare Git remote."""
+import io
+import json
+import math
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+import wave
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from analysis_engine import materialize
+from audio_post import Clip, RATE, balanced, silence
+from common import ROOT
+from git_auto_sync import PROJECT_FILES
+from split_text import chapters, decode, volumes
+from tts_client import ffmpeg
+
+
+class Fixture(BaseHTTPRequestHandler):
+    calls = 0
+    scripts = 0
+
+    def log_message(self, *_):
+        pass
+
+    def do_POST(self):
+        raw = self.rfile.read(int(self.headers["Content-Length"]))
+        if self.path.endswith("/chat/completions"):
+            messages = json.loads(raw)["messages"]
+            data = json.loads(messages[1]["content"])
+            if "characters" in messages[0]["content"]:
+                result = {"characters": ["小安"]}
+            else:
+                type(self).scripts += 1
+                result = {"rows": [dict(end=i, speaker=("旁白" if i == 1 else "小安"), instruct="轻声")
+                                   for i, _ in data["原文"]]}
+            body = json.dumps(dict(id="local", object="chat.completion", created=0, model="fixture",
+                              choices=[dict(index=0, finish_reason="stop",
+                              message=dict(role="assistant", content=json.dumps(result))) ] )).encode()
+            mime = "application/json"
+        elif self.path == "/inference_instruct2":
+            assert all(x in raw for x in (b'tts_text', b'instruct_text', b'prompt_wav', b'RIFF'))
+            type(self).calls += 1
+            if self.calls == 1:
+                self.send_error(503)
+                return
+            body = b"".join(struct.pack("<h", int(6000*math.sin(i/9))) for i in range(RATE))
+            if self.calls % 2:
+                buf = io.BytesIO()
+                with wave.open(buf, "wb") as f:
+                    f.setparams((1, 2, RATE, 0, "NONE", ""))
+                    f.writeframes(body)
+                body = buf.getvalue()
+            mime = "application/octet-stream"
+        else:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class PipelineTests(unittest.TestCase):
+    def test_boundaries(self):
+        novel = "书名\r\r\n第一卷 春 序章\n甲\n第一卷 春 第一章\n乙\n第二卷 秋 第三章\n丙"
+        self.assertEqual("".join(volumes(novel)), novel)
+        self.assertEqual(list(map(lambda v: len(chapters(v)), volumes(novel))), [2, 1])
+        fallback = "第一章\n甲\n第二章\n乙\n第一章\n丙"
+        self.assertEqual(len(volumes(fallback)), 2)
+        self.assertEqual(len(volumes("第一章\n" + "字"*100001 + "\n第二章\n乙")), 2)
+        self.assertEqual(decode(fallback.encode("gbk"))[0], fallback)
+        self.assertEqual([silence("甲", "甲"), silence("甲","乙"), silence("乙","旁白")],
+                         [0, 12000, 16800])
+        with self.assertRaises(ValueError):
+            materialize({"rows":[]}, ["遗漏"])
+        groups = [[Clip(None, n, 0, i)] for i,n in enumerate([8,8,8,8])]
+        self.assertEqual([len(g) for g in balanced(groups, 20)], [2,2])
+
+    def test_resume_encode_push_and_prune(self):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        Fixture.calls = Fixture.scripts = 0
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "reader"
+            root.mkdir()
+            def cmd(*args, check=True):
+                result = subprocess.run(args, cwd=root, capture_output=True)
+                if check and result.returncode:
+                    self.fail(result.stderr.decode("utf-8", errors="replace"))
+                return result
+            for name in PROJECT_FILES:
+                if (ROOT/name).exists():
+                    shutil.copy2(ROOT/name, root/name)
+            for name in ["input", "voices"]:
+                (root/name).mkdir()
+            for i in [1, 2]:
+                with wave.open(str(root/"voices"/f"{i}.wav"),"wb") as f:
+                    f.setparams((1,2,RATE,0,"NONE",""))
+                    f.writeframes(bytes(RATE*2))
+            url = f"http://127.0.0.1:{server.server_port}"
+            (root/".env").write_text(f"DEEPSEEK_API_KEY=test\nDEEPSEEK_BASE_URL={url}\nLOCAL_TTS_URL={url}\n")
+            (root/"input/book.txt").write_bytes("第一卷 春\n你好。\n第二卷 秋\n晚安。\n".encode("gbk"))
+            remote = Path(tmp)/"remote.git"
+            cmd("git","init","--bare",str(remote))
+            cmd("git","init","-b","main")
+            cmd("git","config","user.name","Test")
+            cmd("git","config","user.email","test@example.invalid")
+            cmd("git","remote","add","origin",str(remote))
+            cmd(sys.executable,"main.py","--limit","1","--no-sync")
+            self.assertEqual(len(list((root/"dist_audio").glob("*/batch.json"))),1)
+            cmd(sys.executable,"main.py","--limit","1")
+            batches = sorted((root/"dist_audio").glob("*/batch.json"))
+            self.assertEqual(len(batches),2)
+            calls = Fixture.calls, Fixture.scripts
+            cmd(sys.executable,"main.py","--limit","1")
+            self.assertEqual(calls,(Fixture.calls, Fixture.scripts))
+            first = json.loads(batches[0].read_text(encoding="utf-8"))["parts"][0]
+            self.assertAlmostEqual(first["seconds"], 2.7, places=3)
+            decode_audio = cmd(ffmpeg(),"-hide_banner","-i", str(batches[0].parent/first["file"]),
+                               "-f","null","-")
+            self.assertIn(b"24000 Hz, mono", decode_audio.stderr)
+            self.assertIn(b"Audio: aac", decode_audio.stderr)
+            cap = sum(p.stat().st_size for p in batches[1].parent.iterdir())+1
+            cmd(sys.executable,"-c",f"from git_auto_sync import sync; sync({cap})")
+            self.assertFalse(batches[0].exists())
+            self.assertTrue(batches[1].exists())
+            self.assertEqual(cmd("git","--git-dir",str(remote),"rev-list","--count","main").stdout.strip(),b"1")
+            self.assertEqual(cmd("git","status","--porcelain").stdout.strip(),b"")
+
+
+if __name__ == "__main__":
+    unittest.main()

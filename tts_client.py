@@ -84,6 +84,15 @@ class TTSClient:
                 pass
         tmp = target.with_suffix(".tmp.wav")
         stream = target.with_suffix(".stream")
+        if not any(char.isalnum() for char in row["text"]):
+            # CosyVoice filters punctuation-only utterances. An ellipsis or a
+            # scene divider still contributes an audible pause to the timeline.
+            n = RATE // 3
+            with wave.open(str(tmp), "wb") as out:
+                out.setparams((1, 2, RATE, 0, "NONE", ""))
+                out.writeframes(bytes(n * 2))
+            tmp.replace(target)
+            return target, n
         try:
             for attempt in range(4):
                 try:

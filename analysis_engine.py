@@ -123,22 +123,43 @@ def materialize(data, lines):
         if not valid_name(speaker) or not isinstance(instruction, str) or not 0 < len(instruction.strip()) <= 300:
             raise ValueError("speaker 或 instruct 缺失或过长")
         for group in blocks(lines[start:end], 240):
-            speech = group[0]
-            for phrase in group[1:]:
-                if speech[-1].isascii() and phrase[0].isascii() and phrase[0].isalnum():
-                    speech += " "
-                speech += phrase
-            result.append(dict(speaker=speaker.strip(), instruct=instruction.strip(), text=speech))
+            result.append(dict(speaker=speaker.strip(), instruct=instruction.strip(), text="".join(group)))
         start = end
     if start != len(lines):
         raise ValueError("最后一行必须覆盖原文末尾")
     return result
 
 
+def original_lines(rows, body):
+    """Restore original spaces, separating paragraph breaks before synthesis."""
+    cursor = 0
+    restored = []
+    for row in rows:
+        start = cursor
+        for char in row["text"]:
+            if char.isspace():
+                continue
+            while cursor < len(body) and body[cursor].isspace():
+                cursor += 1
+            if cursor == len(body) or body[cursor] != char:
+                raise ValueError("剧本文字与原文不一致。")
+            cursor += 1
+        for line in body[start:cursor].splitlines():
+            if line.strip():
+                restored.append({**row, "text": line.strip()})
+    if body[cursor:].strip():
+        raise ValueError("剧本遗漏原文结尾。")
+    return restored
+
+
 def script(engine, cast, folder, body, previous=()):
     output = folder / "script.json"
     if output.exists():
-        return read_json(output)
+        cached = read_json(output)
+        restored = original_lines(cached, body)
+        if restored != cached:
+            save(output, restored)
+        return restored
     rows = []
     prompt = ('你是中文有声书导演。原文片段按1开始编号。按连续相同说话人和语气分组；结合上下文推断省略的主语、'
               '对话双方和人物别名。叙述、说话提示语、标题交给旁白；台词交给角色。新角色可新增，保持称呼一致。'
@@ -155,7 +176,6 @@ def script(engine, cast, folder, body, previous=()):
         for row in new:
             cast.assign(row["speaker"])
         rows.extend(new)
-    if "".join(re.sub(r"\s", "", r["text"]) for r in rows) != re.sub(r"\s", "", body):
-        raise ValueError("剧本文字与原文不一致。")
+    rows = original_lines(rows, body)
     save(output, rows)
     return rows

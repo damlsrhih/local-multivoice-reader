@@ -88,6 +88,8 @@ def process(volume, book, record, state, engine, client):
 
 def run(args):
     load_dotenv(ROOT / ".env", override=True)
+    DIST.mkdir(exist_ok=True)
+    (ROOT / "voices").mkdir(exist_ok=True)
     if args.import_zip:
         import_zip(args.import_zip)
     queue = prepare()

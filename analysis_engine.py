@@ -9,6 +9,8 @@ from common import ROOT, WORK, digest, read_json, save
 from split_text import chapters
 
 NARRATOR = "旁白"
+ANIME_REFERENCE = "runtime/CosyVoice/asset/zero_shot_prompt.wav"
+ANIME_STYLE = "请用灵动甜美的动漫少女声讲故事。"
 
 
 def pieces(text):
@@ -87,6 +89,8 @@ class Casting:
             available = (p.relative_to(ROOT).as_posix() for p in self.samples)
             ref = next((p for p in available if p not in used), f"workspace/references/{ident}.wav")
             self.speakers[speaker] = dict(voice_id=ident, reference=ref, preset=i)
+            if speaker == NARRATOR and not self.samples and (ROOT / ANIME_REFERENCE).is_file():
+                self.speakers[speaker].update(reference=ANIME_REFERENCE, style=ANIME_STYLE)
             save(self.path, self.all)
         return self.speakers[speaker]
 

@@ -69,6 +69,14 @@ class TTSClient:
         self.refs = {}
 
     def clip(self, row, config, folder):
+        style = config.get("style", "").strip()
+        if style:
+            # Long prompts can make CosyVoice repeat a short name or heading.
+            direction = row["instruct"] if len(row["text"].strip()) > 8 else ""
+            prompt = f"{style}{direction}".rstrip("。，") + "。"
+            if self.suffix == "<|endofprompt|>":
+                prompt = "You are a helpful assistant. " + prompt
+            row = {**row, "instruct": prompt}
         ref = reference(config)
         stamp = (ref, ref.stat().st_mtime_ns, ref.stat().st_size)
         if stamp not in self.refs:

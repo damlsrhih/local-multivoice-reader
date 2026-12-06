@@ -1,0 +1,63 @@
+{
+  "volume_id": "11ace914da41b28f549fe3ee725e1c38a6efab15c6a3be7ff45f17b1c7453776",
+  "volume": "Vol_010.txt",
+  "speech_speed": 1.1,
+  "parts": [
+    {
+      "file": "Vol_010_001.m4a",
+      "bytes": 14276488,
+      "first_chapter": 1,
+      "last_chapter": 1,
+      "seconds": 2304.6424166666666
+    },
+    {
+      "file": "Vol_010_002.m4a",
+      "bytes": 14204672,
+      "first_chapter": 1,
+      "last_chapter": 1,
+      "seconds": 2302.639416666667
+    },
+    {
+      "file": "Vol_010_003.m4a",
+      "bytes": 14301584,
+      "first_chapter": 1,
+      "last_chapter": 1,
+      "seconds": 2304.718208333333
+    },
+    {
+      "file": "Vol_010_004.m4a",
+      "bytes": 14972545,
+      "first_chapter": 2,
+      "last_chapter": 2,
+      "seconds": 2409.91175
+    },
+    {
+      "file": "Vol_010_005.m4a",
+      "bytes": 17237401,
+      "first_chapter": 3,
+      "last_chapter": 3,
+      "seconds": 2805.700333333333
+    },
+    {
+      "file": "Vol_010_006.m4a",
+      "bytes": 17283354,
+      "first_chapter": 3,
+      "last_chapter": 3,
+      "seconds": 2806.124625
+    },
+    {
+      "file": "Vol_010_007.m4a",
+      "bytes": 9826180,
+      "first_chapter": 4,
+      "last_chapter": 4,
+      "seconds": 1607.7792916666667
+    },
+    {
+      "file": "Vol_010_008.m4a",
+      "bytes": 11471992,
+      "first_chapter": 5,
+      "last_chapter": 7,
+      "seconds": 1808.9305
+    }
+  ]
+}

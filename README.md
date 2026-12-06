@@ -84,10 +84,18 @@ dist_audio 总量超过十进制 850 MB 时，按 UTC 批次生成时间从旧�
 
 850 MB 是本工具管理的音频预算。其他分支、标签、服务端引用和 GitHub 的垃圾回收会影响远端实际占用，因此无法保证托管端每一刻都低于 1 GB。
 
+## Windows 无人值守生产
+
+完成 `main.py --prepare-only` 后，运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\run_book.ps1`。任务以当前用户的普通权限运行，沿用 .env 中的 START_VOLUME。登录时和每两分钟由 Windows 检查启动，已有实例时不重复运行。运行期间请求系统保持唤醒，允许显示器熄屏。关机期间不工作，重新登录后续跑。
+
+守护进程每 10 秒检查一次进度。连续 8 分钟没有新切片、剧本块、检查点或编码进度时，重启本项目的工作进程和本地语音服务。工作进程异常退出后先等 20 秒重试，同一位置连续失败三次后让后续卷先运行，单卷退避最长 30 分钟，次数不限。局部标注或台词校验失败时保留其他章节，补齐后才发布整卷。Git 同步异常保留待同步标记，后续卷结束时重试，队列清空后每五分钟重试。识别到仓库容量用尽或全部同步完成后自动注销计划任务。
+
+本地运行记录在 `workspace/supervisor.log`，进程心跳和待重试的卷在 `workspace/supervisor.json`，章节进度在 `state.json`。守护进程退出后外层启动器会在 15 秒后重启它，并按进程号、启动时间和命令行找回仍在合成的任务。
+
 ## 验证
 
 ~~~powershell
-.\.venv\Scripts\python.exe -X utf8 -m unittest -v test_pipeline
+.\.venv\Scripts\python.exe -X utf8 -m unittest -v test_pipeline test_supervise
 ~~~
 
 测试使用临时目录、模拟 HTTP 服务、真实 FFmpeg 和一次性 Git 裸仓库，覆盖拆卷、角色切换、音频流重试、编码、卷数限制、跳过已完成项、推送及单提交历史重建。

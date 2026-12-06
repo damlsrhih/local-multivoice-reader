@@ -15,6 +15,10 @@ from common import ROOT, WORK, digest
 RATE = 24000
 
 
+class TTSError(RuntimeError):
+    """Local inference failed after all per-clip attempts."""
+
+
 def unusual_duration(text, seconds):
     spoken = sum(ch.isalnum() for ch in text)
     han = sum("\u3400" <= ch <= "\u9fff" for ch in text)
@@ -184,7 +188,7 @@ class TTSClient:
                     if isinstance(exc, requests.HTTPError) and exc.response.status_code in (400,401,403,404,422):
                         raise
                     if attempt == 3:
-                        raise RuntimeError(f"TTS 请求失败，已保留此前切片。服务地址 {self.url}") from exc
+                        raise TTSError(f"TTS 请求失败，已保留此前切片。服务地址 {self.url}") from exc
                     time.sleep(2 ** attempt)
         finally:
             stream.unlink(missing_ok=True)

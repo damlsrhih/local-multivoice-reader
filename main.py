@@ -68,13 +68,19 @@ def start_local(url):
     raise RuntimeError("CosyVoice 启动失败或超时，详见 workspace/tts-server.log。")
 
 
-def prepared_chapters(engine, cast, job, body):
+def prepared_chapters(engine, cast, job, body, recover=False):
     """Analyze at most one chapter ahead while the GPU voices the current one."""
     sections = chapters(body)
     with ThreadPoolExecutor(1) as pool:
         future = pool.submit(script, engine, cast, job/"ch_0001", sections[0][1])
         for index, (title, _) in enumerate(sections, 1):
-            rows = future.result()
+            try:
+                rows = future.result()
+            except (ValueError, KeyError, TypeError) as exc:
+                if not recover:
+                    raise
+                print(f"第 {index} 章分析失败，留待回补：{type(exc).__name__}", flush=True)
+                rows = []
             # Register cached speakers before the next chapter can update casting.
             for speaker in dict.fromkeys(row["speaker"] for row in rows):
                 cast.assign(speaker)
@@ -84,14 +90,14 @@ def prepared_chapters(engine, cast, job, body):
             yield index, title, rows
 
 
-def process(volume, book, record, state, engine, client):
+def process(volume, book, record, state, engine, client, recover=False):
     record["status"] = "running"
     record.pop("error", None)
     high_water = record.get("chapter", 0), record.get("row", 0)
     if "batch" not in record:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         record.update(status="running", batch=f"batch_{stamp}_{volume['id'][:12]}")
-        save(STATE, state)
+    save(STATE, state)
     dest = DIST / record["batch"]
     job = WORK / "jobs" / volume["id"]
     audio = job / "wav"
@@ -103,9 +109,26 @@ def process(volume, book, record, state, engine, client):
         body = (ROOT / "queue" / volume["file"]).read_bytes().decode()
         clips, previous = [], None
         elapsed_frames = 0
-        for i, title, rows in prepared_chapters(engine, cast, job, body):
+        missing = set(record.get("missing_chapters", []))
+        def defer(i):
+            missing.add(i)
+            record["missing_chapters"] = sorted(missing)
+            save(STATE, state)
+        for i, title, rows in prepared_chapters(engine, cast, job, body, recover):
             print(f"{volume['file']}  {i}/{volume['chapters']}  {title}", flush=True)
-            for index, (row, path, n) in enumerate(synthesize_rows(rows, cast, audio, client), 1):
+            if not rows:
+                defer(i)
+                continue
+            stream = iter(synthesize_rows(rows, cast, audio, client))
+            for index in range(1, len(rows)+1):
+                try:
+                    row, path, n = next(stream)
+                except (requests.HTTPError, ValueError) as exc:
+                    if not recover:
+                        raise
+                    print(f"第 {i} 章合成失败，留待回补：{type(exc).__name__}", flush=True)
+                    defer(i)
+                    break
                 clips.append(Clip(path, n, silence(previous, row["speaker"]), i, speed))
                 elapsed_frames += clips[-1].length
                 previous = row["speaker"]
@@ -114,9 +137,19 @@ def process(volume, book, record, state, engine, client):
                                   audio_seconds=round(elapsed_frames / RATE, 2),
                                   updated=datetime.now().astimezone().isoformat(timespec="seconds"))
                     save(STATE, state)
-            if i > record.get("last_chapter", 0):
-                record["last_chapter"] = i
-                save(STATE, state)
+            else:
+                recovered = i in missing
+                missing.discard(i)
+                record["missing_chapters"] = sorted(missing)
+                if any(j < i for j in missing):
+                    continue
+                if recovered or i > record.get("last_chapter", 0):
+                    record["last_chapter"] = max(i, record.get("last_chapter", 0))
+                    save(STATE, state)
+        if missing:
+            raise RuntimeError(f"未发布，等待回补章节 {sorted(missing)}")
+        record["audio_seconds"] = round(elapsed_frames / RATE, 2)
+        save(STATE, state)
         if not clips:
             raise ValueError("本卷没有可合成的文字。")
         staging = job / "publishing"
@@ -163,6 +196,8 @@ def run(args):
     print(f"队列 {len(queue)} 卷，已完成 {done} 卷，暂缓 {len(queue)-len(pending)-done} 卷，待处理 {len(pending)} 卷。", flush=True)
     if args.prepare_only:
         return
+    if args.volume_id:
+        pending = [v for v in pending if v["id"] == args.volume_id]
     def flush():
         if state["pending_sync"] and not args.no_sync:
             sync()
@@ -176,7 +211,7 @@ def run(args):
         for v in pending[:args.limit]:
             record = state["volumes"][v["id"]]
             try:
-                process(v, books[v["source"]], record, state, engine, client)
+                process(v, books[v["source"]], record, state, engine, client, bool(args.volume_id))
             except (Exception, KeyboardInterrupt) as exc:
                 record.update(status="interrupted", error=type(exc).__name__,
                               updated=datetime.now().astimezone().isoformat(timespec="seconds"))
@@ -192,6 +227,7 @@ if __name__ == "__main__":
     cli.add_argument("--limit", type=int, help="本次最多处理的未完成卷数")
     cli.add_argument("--start-volume", type=int, help="按队列编号选择起始卷，之前的进度保留")
     cli.add_argument("--no-sync", action="store_true", help="生成后暂缓 Git 同步")
+    cli.add_argument("--volume-id", help=argparse.SUPPRESS)
     args = cli.parse_args()
     if args.limit is not None and args.limit < 1:
         cli.error("--limit 必须为正整数")

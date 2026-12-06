@@ -10,6 +10,7 @@ from common import DIST, ROOT, WORK, exclusive, read_json, save
 LIMIT = 850_000_000
 BATCH = re.compile(r"batch_\d{8}T\d{12}Z_[0-9a-f]{12}")
 PROJECT_FILES = {".gitignore", ".env.example", "README.md", "requirements.txt",
+                 "supervise.py", "run_book.ps1", "test_supervise.py",
                  "main.py", "common.py", "split_text.py", "analysis_engine.py", "audio_post.py",
                  "tts_client.py", "make_reference.ps1", "git_auto_sync.py", "start_tts.py",
                  "setup_tts.ps1", "requirements-tts.txt", "test_pipeline.py", "fast_voice.py"}
@@ -17,7 +18,7 @@ PROJECT_FILES = {".gitignore", ".env.example", "README.md", "requirements.txt",
 
 def git(*args, cwd=ROOT, check=True):
     result = subprocess.run(["git", *args], cwd=cwd, capture_output=True, encoding="utf-8",
-                            errors="replace")
+                            errors="replace", timeout=600 if args[0] == "push" else 120)
     if check and result.returncode != 0:
         raise RuntimeError(result.stderr.strip() or f"git {args[0]} exited {result.returncode}")
     return result

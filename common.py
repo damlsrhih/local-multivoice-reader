@@ -45,9 +45,9 @@ def save(path, value):
 
 
 @contextmanager
-def exclusive():
+def exclusive(name="pipeline.lock"):
     WORK.mkdir(exist_ok=True)
-    path = WORK / "pipeline.lock"
+    path = WORK / name
     with path.open("a+b") as handle:
         handle.seek(0)
         try:

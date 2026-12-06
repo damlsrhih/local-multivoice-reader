@@ -1,5 +1,6 @@
 import json
 import math
+import os
 import re
 import subprocess
 import tempfile
@@ -15,16 +16,24 @@ MAX_BYTES = 20_000_000
 BYTES_PER_SECOND = 6120  # AAC at 48 kbit/s plus M4A packet tables; verify actual bytes after encoding.
 
 
+def speech_speed():
+    value = float(os.getenv("SPEECH_SPEED", "1.10"))
+    if not 0.5 <= value <= 2:
+        raise ValueError("SPEECH_SPEED 应介于 0.5 和 2.0 之间。")
+    return value
+
+
 @dataclass(frozen=True)
 class Clip:
     path: Path
     frames: int
     gap: int
     chapter: int
+    speed: float = 1.0
 
     @property
     def length(self):
-        return self.frames + self.gap
+        return round(self.frames / self.speed) + self.gap
 
 
 def silence(previous, current):
@@ -73,16 +82,22 @@ def packs(clips, bytes_per_second=BYTES_PER_SECOND):
 
 
 def encode(clips, path, scratch):
+    speed = clips[0].speed
+    if any(c.speed != speed for c in clips):
+        raise ValueError("同一成品内的语速配置不一致。")
     pcm = scratch / "assembly.wav"
     with wave.open(str(pcm), "wb") as out:
         out.setparams((1, 2, RATE, 0, "NONE", ""))
         for clip in clips:
-            out.writeframesraw(bytes(clip.gap * 2))
+            # Compensate for the tempo filter so speaker changes keep their pauses.
+            out.writeframesraw(bytes(round(clip.gap * speed) * 2))
             with wave.open(str(clip.path), "rb") as wav:
                 while data := wav.readframes(65536):
                     out.writeframesraw(data)
     base = [ffmpeg(), "-nostdin", "-hide_banner", "-nostats", "-y", "-i", str(pcm)]
     norm = "loudnorm=I=-16:TP=-1.5:LRA=11"
+    if speed != 1:
+        norm = f"atempo={speed}," + norm
     first = subprocess.run(base + ["-af", norm + ":print_format=json", "-f", "null", "-"],
                            capture_output=True, check=True)
     report = json.loads(re.findall(rb'\{\s*"input_i".*?\}', first.stderr, re.S)[-1])

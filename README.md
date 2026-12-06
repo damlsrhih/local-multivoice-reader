@@ -62,6 +62,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\setup_tts.ps1
 
 ## 音频输出
 
+默认语速为 1.10 倍。可在 .env 中设置 SPEECH_SPEED（0.5～2.0）。FFmpeg 在整卷打包时统一变速并保留音高，预先补偿角色切换的停顿。断点续跑会沿用原速 WAV，并将本次的速度应用于整卷。
+
 客户端调用 POST /inference_instruct2，使用 multipart 字段 tts_text、instruct_text 和 prompt_wav。支持原始单声道 16 位小端 PCM，以及 RIFF/WAVE；原始 PCM 的采样率由 TTS_SAMPLE_RATE 指定。超时、限流、服务暂时不可用和残缺返回会重试，已合成的片段按内容与参考音频缓存。
 
 相邻台词由同一角色朗读时直接拼接，角色变更时停顿 0.5 秒，旁白与角色切换时停顿 0.7 秒。程序按实际采样数规划分包，对每个成品执行两遍 loudnorm 测量与编码，目标为 −16 LUFS，单声道、24 kHz、AAC 48 kbps。码率是编码器目标值，播放器显示的平均值会略有浮动。

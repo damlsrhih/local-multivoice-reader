@@ -10,7 +10,7 @@ import requests
 from dotenv import load_dotenv
 
 from analysis_engine import Analyzer, Casting, script
-from audio_post import Clip, render, silence
+from audio_post import Clip, render, silence, speech_speed
 from common import DIST, ROOT, STATE, WORK, exclusive, read_json, save
 from git_auto_sync import sync
 from split_text import chapters, import_zip, prepare
@@ -75,6 +75,8 @@ def process(volume, book, record, state, engine, client):
     job = WORK / "jobs" / volume["id"]
     audio = job / "wav"
     if not (dest / "batch.json").exists():
+        speed = speech_speed()
+        record["speech_speed"] = speed
         cast = Casting(volume["source"])
         cast.seed(engine, book)
         body = (ROOT / "queue" / volume["file"]).read_bytes().decode()
@@ -87,7 +89,7 @@ def process(volume, book, record, state, engine, client):
             for index, row in enumerate(rows, 1):
                 voice = cast.assign(row["speaker"])
                 path, n = client.clip(row, voice, audio)
-                clips.append(Clip(path, n, silence(previous, row["speaker"]), i))
+                clips.append(Clip(path, n, silence(previous, row["speaker"]), i, speed))
                 elapsed_frames += clips[-1].length
                 previous = row["speaker"]
                 if index == 1 or index % 10 == 0 or index == len(rows):
@@ -106,7 +108,8 @@ def process(volume, book, record, state, engine, client):
             for part in staging.glob("Vol_*_*.m4a"):
                 part.unlink()
         parts = render(clips, staging, Path(volume["file"]).stem)
-        save(staging / "batch.json", dict(volume_id=volume["id"], volume=volume["file"], parts=parts))
+        save(staging / "batch.json", dict(volume_id=volume["id"], volume=volume["file"],
+                                          speech_speed=speed, parts=parts))
         DIST.mkdir(exist_ok=True)
         staging.rename(dest)
     archive_batch(dest)

@@ -136,7 +136,7 @@ class PipelineTests(unittest.TestCase):
             cmd(sys.executable,"main.py","--limit","1")
             self.assertEqual(calls,(Fixture.calls, Fixture.scripts))
             first = json.loads(batches[0].read_text(encoding="utf-8"))["parts"][0]
-            self.assertAlmostEqual(first["seconds"], 2.7, places=3)
+            self.assertAlmostEqual(first["seconds"], 2 / 1.10 + 0.7, places=3)
             decode_audio = cmd(ffmpeg(),"-hide_banner","-i", str(batches[0].parent/first["file"]),
                                "-f","null","-")
             self.assertIn(b"24000 Hz, mono", decode_audio.stderr)

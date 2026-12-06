@@ -166,8 +166,9 @@ def process(volume, book, record, state, engine, client, recover=False):
     record.update(status="done", parts=len(read_json(dest/"batch.json")["parts"]))
     state["pending_sync"] = True
     save(STATE, state)
-    if audio.exists() and audio.resolve().parent == job.resolve():
-        shutil.rmtree(audio)
+    for folder in (audio, job / "encodes"):
+        if folder.exists() and folder.resolve().parent == job.resolve():
+            shutil.rmtree(folder, ignore_errors=True)
 
 
 def run(args):

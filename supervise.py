@@ -40,7 +40,7 @@ def next_volume(queue, state, retries, now):
 def progress(key):
     job = WORK / "jobs" / key
     paths = [STATE, job / "wav", job / "publishing", *job.glob("ch_*"),
-             *job.glob("publishing/*.m4a"), *job.glob("*/assembly.wav"),
+             *job.glob("publishing/*.m4a"), *job.glob("encodes/*.m4a"), *job.glob("*/assembly.wav"),
              *WORK.glob("casting/*")]
     mtimes = []
     for path in paths:

@@ -2,13 +2,16 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import wave
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from itertools import groupby
 from pathlib import Path
 
+from common import digest
 from tts_client import RATE, ffmpeg
 
 MIN_BYTES = 15_000_000
@@ -109,18 +112,44 @@ def encode(clips, path, scratch):
                            "-c:a", "aac", "-b:a", "48k", "-movflags", "+faststart", str(path)], check=True)
 
 
+def mix_key(group):
+    # Clip names are content-addressed. Include regenerated WAVs and every
+    # timing choice so an interrupted render cannot reuse a different mix.
+    fingerprint = [(c.path.name, c.path.stat().st_mtime_ns, c.frames, c.gap, c.speed)
+                   for c in group]
+    return digest(json.dumps(["aac48-24k-lufs16-v1", fingerprint]).encode())
+
+
+def encoded_group(group, cache, key):
+    target = cache / (key + ".m4a")
+    if not target.exists():
+        with tempfile.TemporaryDirectory(dir=cache.parent) as tmp:
+            output = cache / (key + ".partial.m4a")
+            encode(group, output, Path(tmp))
+            output.replace(target)
+    return target
+
+
 def render(clips, staging, volume_name):
     staging.mkdir(parents=True, exist_ok=True)
     pending = packs(clips)
     outputs = []
     refinements = 0
-    with tempfile.TemporaryDirectory(dir=staging.parent) as tmp:
+    cache = staging.parent / "encodes"
+    cache.mkdir(exist_ok=True)
+    workers = max(1, min(4, (os.cpu_count() or 2)//2))
+    futures = {}
+    with ThreadPoolExecutor(workers) as pool:
         while pending:
+            keys = [mix_key(pack) for pack in pending[:workers]]
+            for pack, key in zip(pending, keys):
+                if key not in futures:
+                    futures[key] = pool.submit(encoded_group, pack, cache, key)
             group = pending.pop(0)
             name = f"{volume_name}_{len(outputs)+1:03d}.m4a"
             path = staging / name
-            encode(group, path, Path(tmp))
-            size = path.stat().st_size
+            encoded = futures[keys[0]].result()
+            size = encoded.stat().st_size
             seconds = sum(c.length for c in group)/RATE
             if not MIN_BYTES <= size <= MAX_BYTES and refinements < 2 and (pending or size > MAX_BYTES):
                 # The native AAC encoder spends fewer bits on pauses. Use the
@@ -144,6 +173,7 @@ def render(clips, staging, volume_name):
                         best, cut = abs(count-half), i
                 pending[0:0] = [group[:cut], group[cut:]]
                 continue
+            shutil.copyfile(encoded, path)
             outputs.append(dict(file=name, bytes=size, first_chapter=group[0].chapter,
                                 last_chapter=group[-1].chapter, seconds=seconds))
             refinements = 0

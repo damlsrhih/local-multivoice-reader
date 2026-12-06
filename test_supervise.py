@@ -3,6 +3,7 @@ import contextlib
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -11,11 +12,34 @@ from unittest.mock import Mock, patch
 import psutil
 
 import main
+import audio_post
 import supervise as guard
 from common import read_json, save
 
 
 class RecoveryTests(unittest.TestCase):
+    def test_parallel_encoding_resume_and_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            clips = []
+            for i in range(4):
+                path = root / f"{i}.wav"
+                path.touch()
+                clips.append(audio_post.Clip(path, 24000, 0, i))
+            barrier = threading.Barrier(4, timeout=10)
+            def fake_encode(group, output, scratch):
+                barrier.wait()
+                output.write_bytes(bytes([group[0].chapter]))
+            with patch.object(audio_post.os, "cpu_count", return_value=16), \
+                    patch.object(audio_post, "packs", return_value=[[c] for c in clips]) as pack, \
+                    patch.object(audio_post, "MIN_BYTES", 1), \
+                    patch.object(audio_post, "encode", side_effect=fake_encode) as encode:
+                parts = audio_post.render(clips, root/"first", "Vol_001")
+                pack.return_value = [[c] for c in clips]
+                self.assertEqual(parts, audio_post.render(clips, root/"second", "Vol_001"))
+                self.assertEqual(encode.call_count, 4)
+                self.assertEqual([(root/"second"/part["file"]).read_bytes()[0] for part in parts], list(range(4)))
+
     def test_stalled_worker_is_reaped(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(guard, "STATUS", Path(tmp)/"status"), \
                 patch.object(guard, "progress", return_value=1), patch.object(guard, "STALL", 1), \

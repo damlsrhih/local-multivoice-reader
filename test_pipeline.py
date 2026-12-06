@@ -177,6 +177,19 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(cmd("git","--git-dir",str(remote),"rev-list","--count","main").stdout.strip(),b"1")
             self.assertEqual(cmd("git","status","--porcelain").stdout.strip(),b"")
 
+            # Run the unattended entry point through a complete handoff and push.
+            with (root/"input/book.txt").open("ab") as f:
+                f.write("第三卷 冬\n再见。\n第四卷 新春\n明天见。\n".encode("gbk"))
+            cmd(sys.executable, "main.py", "--prepare-only")
+            active = root/"workspace/production.active"
+            active.touch()
+            subprocess.run([sys.executable, "supervise.py"], cwd=root, timeout=60, check=True)
+            self.assertFalse(active.exists())
+            info = json.loads((root/"workspace/supervisor.json").read_text(encoding="utf-8"))
+            self.assertEqual(info["phase"], "complete")
+            self.assertEqual(len(list((root/"workspace/library").glob("*/batch.json"))), 4)
+            self.assertEqual(cmd("git","rev-parse","HEAD").stdout, cmd("git","--git-dir",str(remote),"rev-parse","main").stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

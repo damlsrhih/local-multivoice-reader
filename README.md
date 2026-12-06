@@ -49,6 +49,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\setup_tts.ps1
 | workspace/jobs | 每卷的章节剧本、分块检查点及临时 WAV |
 | state.json | 各卷完成状态、批次名称及待同步标记 |
 | dist_audio | 完成的批次，每批含 M4A 和文件顺序、章节范围清单 |
+| workspace/library | 全书本地归档，按卷保存，独立于 Git 的 850 MB 滚动清理 |
 | workspace/tts-server.log | 随项目启动的 CosyVoice 服务日志 |
 
 读取顺序为 UTF-8（可带 BOM）、GB18030（含 GBK），也识别带 BOM 的 UTF-16。重复出现的同一卷名前缀用于识别章标题。缺少卷标题时，以章号重置或累计达到 100,000 字符后的下一章为界。缺少章界的长文本保留为一个逻辑章，剧本和音频阶段仍会分块。

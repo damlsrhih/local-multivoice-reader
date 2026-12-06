@@ -14,7 +14,30 @@ from audio_post import Clip, render, silence
 from common import DIST, ROOT, STATE, WORK, exclusive, read_json, save
 from git_auto_sync import sync
 from split_text import chapters, import_zip, prepare
-from tts_client import TTSClient, ffmpeg
+from tts_client import RATE, TTSClient, ffmpeg
+
+
+def archive_batch(batch):
+    """Keep the complete local book independent of the rolling Git checkout."""
+    manifest = read_json(batch / "batch.json")
+    name = Path(manifest["volume"]).stem + "_" + manifest["volume_id"][:12]
+    library = WORK / "library"
+    library.mkdir(exist_ok=True)
+    dest = library / name
+    if dest.exists():
+        if read_json(dest / "batch.json") != manifest:
+            raise RuntimeError(f"本地归档清单不一致，请检查 {dest}")
+        return
+    staging = library / (name + ".partial")
+    staging.mkdir(exist_ok=True)
+    for part in manifest["parts"]:
+        source = batch / part["file"]
+        copy = staging / part["file"]
+        shutil.copy2(source, copy)
+        if copy.stat().st_size != part["bytes"]:
+            raise IOError(f"归档文件长度异常：{copy}")
+    save(staging / "batch.json", manifest)
+    staging.rename(dest)
 
 
 def start_local(url):
@@ -56,15 +79,22 @@ def process(volume, book, record, state, engine, client):
         cast.seed(engine, book)
         body = (ROOT / "queue" / volume["file"]).read_bytes().decode()
         clips, previous_rows, previous = [], [], None
+        elapsed_frames = 0
         for i, (title, chapter) in enumerate(chapters(body), 1):
             folder = job / f"ch_{i:04}"
             print(f"{volume['file']}  {i}/{volume['chapters']}  {title}", flush=True)
             rows = script(engine, cast, folder, chapter, previous_rows)
-            for row in rows:
+            for index, row in enumerate(rows, 1):
                 voice = cast.assign(row["speaker"])
                 path, n = client.clip(row, voice, audio)
                 clips.append(Clip(path, n, silence(previous, row["speaker"]), i))
+                elapsed_frames += clips[-1].length
                 previous = row["speaker"]
+                if index == 1 or index % 10 == 0 or index == len(rows):
+                    record.update(chapter=i, row=index, rows_in_chapter=len(rows),
+                                  audio_seconds=round(elapsed_frames / RATE, 2),
+                                  updated=datetime.now().astimezone().isoformat(timespec="seconds"))
+                    save(STATE, state)
             previous_rows = rows[-4:]
             record["last_chapter"] = i
             save(STATE, state)
@@ -79,6 +109,7 @@ def process(volume, book, record, state, engine, client):
         save(staging / "batch.json", dict(volume_id=volume["id"], volume=volume["file"], parts=parts))
         DIST.mkdir(exist_ok=True)
         staging.rename(dest)
+    archive_batch(dest)
     record.update(status="done", parts=len(read_json(dest/"batch.json")["parts"]))
     state["pending_sync"] = True
     save(STATE, state)

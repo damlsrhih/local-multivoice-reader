@@ -145,6 +145,7 @@ class PipelineTests(unittest.TestCase):
             cmd(sys.executable,"-c",f"from git_auto_sync import sync; sync({cap})")
             self.assertFalse(batches[0].exists())
             self.assertTrue(batches[1].exists())
+            self.assertEqual(len(list((root/"workspace/library").glob("*/Vol_*_*.m4a"))), 2)
             self.assertEqual(cmd("git","--git-dir",str(remote),"rev-list","--count","main").stdout.strip(),b"1")
             self.assertEqual(cmd("git","status","--porcelain").stdout.strip(),b"")
 

@@ -10,12 +10,13 @@ import tempfile
 import threading
 import unittest
 import wave
+from unittest.mock import Mock, patch
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from analysis_engine import materialize
+from analysis_engine import InvalidResponse, annotate, materialize
 from audio_post import Clip, RATE, balanced, silence
-from common import ROOT
+from common import ROOT, write_bytes
 from git_auto_sync import PROJECT_FILES
 from split_text import chapters, decode, volumes
 from tts_client import ffmpeg, unusual_duration
@@ -72,6 +73,28 @@ class Fixture(BaseHTTPRequestHandler):
 
 
 class PipelineTests(unittest.TestCase):
+    def test_recover_invalid_ranges_and_locked_checkpoint(self):
+        def respond(prompt, payload, validate):
+            if len(payload["原文"]) > 1:
+                raise InvalidResponse("end out of range")
+            return validate({"speaker": "旁白", "instruct": "自然"})
+        engine = Mock()
+        engine.ask.side_effect = respond
+        rows = annotate(engine, Mock(speakers={}), "", ["甲", "乙", "丙"], [])
+        self.assertEqual([r["text"] for r in rows], ["甲", "乙", "丙"])
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "state.json"
+            target.write_bytes(b"previous")
+            original = Path.replace
+            def replace(temp, dest):
+                if attempt.call_count == 1:
+                    self.assertEqual(dest.read_bytes(), b"previous")
+                    raise PermissionError("sharing violation")
+                return original(temp, dest)
+            with patch.object(Path, "replace", autospec=True, side_effect=replace) as attempt:
+                write_bytes(target, b"saved")
+            self.assertEqual(target.read_bytes(), b"saved")
+
     def test_boundaries(self):
         novel = "书名\r\r\n第一卷 春 序章\n甲\n第一卷 春 第一章\n乙\n第二卷 秋 第三章\n丙"
         self.assertEqual("".join(volumes(novel)), novel)

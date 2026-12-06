@@ -86,6 +86,8 @@ def prepared_chapters(engine, cast, job, body):
 
 def process(volume, book, record, state, engine, client):
     record["status"] = "running"
+    record.pop("error", None)
+    high_water = record.get("chapter", 0), record.get("row", 0)
     if "batch" not in record:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         record.update(status="running", batch=f"batch_{stamp}_{volume['id'][:12]}")
@@ -107,13 +109,14 @@ def process(volume, book, record, state, engine, client):
                 clips.append(Clip(path, n, silence(previous, row["speaker"]), i, speed))
                 elapsed_frames += clips[-1].length
                 previous = row["speaker"]
-                if index == 1 or index % 10 == 0 or index == len(rows):
+                if (i, index) > high_water and (index == 1 or index % 10 == 0 or index == len(rows)):
                     record.update(chapter=i, row=index, rows_in_chapter=len(rows),
                                   audio_seconds=round(elapsed_frames / RATE, 2),
                                   updated=datetime.now().astimezone().isoformat(timespec="seconds"))
                     save(STATE, state)
-            record["last_chapter"] = i
-            save(STATE, state)
+            if i > record.get("last_chapter", 0):
+                record["last_chapter"] = i
+                save(STATE, state)
         if not clips:
             raise ValueError("本卷没有可合成的文字。")
         staging = job / "publishing"
@@ -171,7 +174,14 @@ def run(args):
         ffmpeg()
         start_local(client.url)
         for v in pending[:args.limit]:
-            process(v, books[v["source"]], state["volumes"][v["id"]], state, engine, client)
+            record = state["volumes"][v["id"]]
+            try:
+                process(v, books[v["source"]], record, state, engine, client)
+            except (Exception, KeyboardInterrupt) as exc:
+                record.update(status="interrupted", error=type(exc).__name__,
+                              updated=datetime.now().astimezone().isoformat(timespec="seconds"))
+                save(STATE, state)
+                raise
             flush()
 
 

@@ -13,6 +13,10 @@ ANIME_REFERENCE = "runtime/CosyVoice/asset/zero_shot_prompt.wav"
 ANIME_STYLE = "请用灵动甜美的动漫少女声讲故事。"
 
 
+class InvalidResponse(ValueError):
+    """The API responded, but its JSON repeatedly failed validation."""
+
+
 def pieces(text):
     # Keep delimiters with the phrase they belong to. An attribution between
     # two quoted phrases can then receive a different speaker.
@@ -57,7 +61,7 @@ class Analyzer:
                 return validate(json.loads(choice.message.content or ""))
             except (ValueError, TypeError, KeyError, IndexError) as exc:
                 if attempt == 2:
-                    raise ValueError(f"剧本结构校验失败：{exc}") from exc
+                    raise InvalidResponse(f"剧本结构校验失败：{exc}") from exc
                 messages.append({"role": "user", "content": f"请重新返回完整 JSON。校验失败：{exc}"})
 
 
@@ -156,6 +160,23 @@ def original_lines(rows, body):
     return restored
 
 
+def annotate(engine, cast, prompt, block, context):
+    payload = {"角色": list(cast.speakers), "上文": context[-4:], "原文": list(enumerate(block, 1))}
+    if len(block) == 1:
+        def single(data):
+            return materialize({"rows": [dict(speaker=data["speaker"], instruct=data["instruct"], end=1)]}, block)
+        return engine.ask('结合上文标注这一段，叙述用旁白。返回 {"speaker":"角色名","instruct":"中文语气"}。', payload, single)
+    try:
+        constraint = f"本次原文只有 {len(block)} 个片段，最后一组的 end 必须是整数 {len(block)}。"
+        return engine.ask(prompt + constraint, payload, lambda data: materialize(data, block))
+    except InvalidResponse:
+        # Narrow just the failed span. Both halves get fresh one-based IDs.
+        middle = len(block) // 2
+        left = annotate(engine, cast, prompt, block[:middle], context)
+        right = annotate(engine, cast, prompt, block[middle:], (context + left)[-4:])
+        return left + right
+
+
 def script(engine, cast, folder, body, previous=()):
     output = folder / "script.json"
     if output.exists():
@@ -172,9 +193,7 @@ def script(engine, cast, folder, body, previous=()):
     for i, block in enumerate(blocks(pieces(body), 1600)):
         cache = folder / f"block_{i:04}.json"
         if not cache.exists():
-            payload = {"角色": list(cast.speakers), "上文": (list(previous) + rows)[-4:],
-                       "原文": list(enumerate(block, 1))}
-            converted = engine.ask(prompt, payload, lambda data: materialize(data, block))
+            converted = annotate(engine, cast, prompt, block, (list(previous) + rows)[-4:])
             save(cache, converted)
         new = read_json(cache)
         for row in new:

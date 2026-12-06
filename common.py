@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -28,7 +29,15 @@ def write_bytes(path, data):
         stream.write(data)
         stream.flush()
         os.fsync(stream.fileno())
-    temp.replace(path)
+    # A Windows reader can briefly hold the target without FILE_SHARE_DELETE.
+    for attempt in range(9):
+        try:
+            temp.replace(path)
+            return
+        except PermissionError:
+            if attempt == 8:
+                raise
+            time.sleep(min(0.05 * 2**attempt, 2))
 
 
 def save(path, value):

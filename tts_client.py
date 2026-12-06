@@ -70,13 +70,17 @@ class TTSClient:
 
     def clip(self, row, config, folder):
         style = config.get("style", "").strip()
+        prompt = row["instruct"]
         if style:
             # Long prompts can make CosyVoice repeat a short name or heading.
-            direction = row["instruct"] if len(row["text"].strip()) > 8 else ""
+            direction = prompt if len(row["text"].strip()) > 8 else ""
             prompt = f"{style}{direction}".rstrip("。，") + "。"
-            if self.suffix == "<|endofprompt|>":
-                prompt = "You are a helpful assistant. " + prompt
-            row = {**row, "instruct": prompt}
+        if self.suffix == "<|endofprompt|>" and not prompt.startswith("You are a helpful assistant."):
+            # CosyVoice3 can speak bare direction text as part of the dialogue.
+            if not style:
+                prompt = "请" + prompt.rstrip("。，") + "。"
+            prompt = "You are a helpful assistant. " + prompt
+        row = {**row, "instruct": prompt}
         ref = reference(config)
         stamp = (ref, ref.stat().st_mtime_ns, ref.stat().st_size)
         if stamp not in self.refs:

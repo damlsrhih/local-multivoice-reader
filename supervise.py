@@ -203,7 +203,7 @@ def tick(info):
 
 def run():
     os.environ.update(GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never",
-                      GIT_HTTP_LOW_SPEED_LIMIT="100", GIT_HTTP_LOW_SPEED_TIME="30",
+                      GIT_HTTP_LOW_SPEED_LIMIT="100", GIT_HTTP_LOW_SPEED_TIME="180",
                       PYTHONUTF8="1", PYTHONUNBUFFERED="1")
     with exclusive("supervisor.lock"):
         if os.name == "nt":

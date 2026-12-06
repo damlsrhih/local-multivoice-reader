@@ -1,8 +1,10 @@
 import argparse
+import os
 import shutil
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -14,7 +16,7 @@ from audio_post import Clip, render, silence, speech_speed
 from common import DIST, ROOT, STATE, WORK, exclusive, read_json, save
 from git_auto_sync import sync
 from split_text import chapters, import_zip, prepare
-from tts_client import RATE, TTSClient, ffmpeg
+from tts_client import RATE, TTSClient, ffmpeg, synthesize_rows
 
 
 def archive_batch(batch):
@@ -66,7 +68,24 @@ def start_local(url):
     raise RuntimeError("CosyVoice 启动失败或超时，详见 workspace/tts-server.log。")
 
 
+def prepared_chapters(engine, cast, job, body):
+    """Analyze at most one chapter ahead while the GPU voices the current one."""
+    sections = chapters(body)
+    with ThreadPoolExecutor(1) as pool:
+        future = pool.submit(script, engine, cast, job/"ch_0001", sections[0][1])
+        for index, (title, _) in enumerate(sections, 1):
+            rows = future.result()
+            # Register cached speakers before the next chapter can update casting.
+            for speaker in dict.fromkeys(row["speaker"] for row in rows):
+                cast.assign(speaker)
+            if index < len(sections):
+                future = pool.submit(script, engine, cast, job/f"ch_{index+1:04}",
+                                     sections[index][1], rows[-4:])
+            yield index, title, rows
+
+
 def process(volume, book, record, state, engine, client):
+    record["status"] = "running"
     if "batch" not in record:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         record.update(status="running", batch=f"batch_{stamp}_{volume['id'][:12]}")
@@ -80,15 +99,11 @@ def process(volume, book, record, state, engine, client):
         cast = Casting(volume["source"])
         cast.seed(engine, book)
         body = (ROOT / "queue" / volume["file"]).read_bytes().decode()
-        clips, previous_rows, previous = [], [], None
+        clips, previous = [], None
         elapsed_frames = 0
-        for i, (title, chapter) in enumerate(chapters(body), 1):
-            folder = job / f"ch_{i:04}"
+        for i, title, rows in prepared_chapters(engine, cast, job, body):
             print(f"{volume['file']}  {i}/{volume['chapters']}  {title}", flush=True)
-            rows = script(engine, cast, folder, chapter, previous_rows)
-            for index, row in enumerate(rows, 1):
-                voice = cast.assign(row["speaker"])
-                path, n = client.clip(row, voice, audio)
+            for index, (row, path, n) in enumerate(synthesize_rows(rows, cast, audio, client), 1):
                 clips.append(Clip(path, n, silence(previous, row["speaker"]), i, speed))
                 elapsed_frames += clips[-1].length
                 previous = row["speaker"]
@@ -97,7 +112,6 @@ def process(volume, book, record, state, engine, client):
                                   audio_seconds=round(elapsed_frames / RATE, 2),
                                   updated=datetime.now().astimezone().isoformat(timespec="seconds"))
                     save(STATE, state)
-            previous_rows = rows[-4:]
             record["last_chapter"] = i
             save(STATE, state)
         if not clips:
@@ -129,12 +143,21 @@ def run(args):
     queue = prepare()
     state = read_json(STATE, {"version": 1, "volumes": {}, "pending_sync": False})
     books = {}
-    for v in queue:
+    start = args.start_volume or int(os.getenv("START_VOLUME", "1"))
+    if start < 1:
+        raise ValueError("起始卷必须大于零。")
+    for number, v in enumerate(queue, 1):
         books.setdefault(v["source"], []).append(v)
-        state["volumes"].setdefault(v["id"], {"status": "queued", "file": v["file"]})["file"] = v["file"]
+        record = state["volumes"].setdefault(v["id"], {"status": "queued"})
+        record["file"] = v["file"]
+        if number < start and record["status"] != "done":
+            record["status"] = "deferred"
+        elif number >= start and record["status"] == "deferred":
+            record["status"] = "queued"
     save(STATE, state)
-    pending = [v for v in queue if state["volumes"][v["id"]]["status"] != "done"]
-    print(f"队列 {len(queue)} 卷，已完成 {len(queue)-len(pending)} 卷，待处理 {len(pending)} 卷。", flush=True)
+    pending = [v for v in queue[start-1:] if state["volumes"][v["id"]]["status"] != "done"]
+    done = sum(state["volumes"][v["id"]]["status"] == "done" for v in queue)
+    print(f"队列 {len(queue)} 卷，已完成 {done} 卷，暂缓 {len(queue)-len(pending)-done} 卷，待处理 {len(pending)} 卷。", flush=True)
     if args.prepare_only:
         return
     def flush():
@@ -157,10 +180,13 @@ if __name__ == "__main__":
     cli.add_argument("--import-zip", type=Path, help="导入 ZIP 中的 TXT，可重复运行")
     cli.add_argument("--prepare-only", action="store_true", help="仅拆卷并更新队列")
     cli.add_argument("--limit", type=int, help="本次最多处理的未完成卷数")
+    cli.add_argument("--start-volume", type=int, help="按队列编号选择起始卷，之前的进度保留")
     cli.add_argument("--no-sync", action="store_true", help="生成后暂缓 Git 同步")
     args = cli.parse_args()
     if args.limit is not None and args.limit < 1:
         cli.error("--limit 必须为正整数")
+    if args.start_volume is not None and args.start_volume < 1:
+        cli.error("--start-volume 必须为正整数")
     try:
         with exclusive():
             run(args)

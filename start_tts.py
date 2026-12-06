@@ -22,6 +22,7 @@ from cosyvoice.cli.cosyvoice import AutoModel
 
 app = FastAPI()
 model = None
+batcher = None
 lock = Lock()
 
 
@@ -57,18 +58,28 @@ def inference_directory():
 
 @app.post("/inference_instruct2")
 def infer(tts_text: str = Form(), instruct_text: str = Form(), prompt_wav: UploadFile = File()):
+    data = prompt_wav.file.read()
+    synth = batcher.submit if batcher else standard
+    return Response(synth(tts_text, instruct_text, data), media_type="application/octet-stream")
+
+
+def standard(tts_text, instruct_text, data):
     with tempfile.TemporaryDirectory(dir=ROOT/"workspace") as temp:
         sample = Path(temp) / "prompt.wav"
-        sample.write_bytes(prompt_wav.file.read())
+        sample.write_bytes(data)
         with lock, torch.inference_mode():
             parts = []
             for result in model.inference_instruct2(tts_text, instruct_text, str(sample)):
                 speech = result["tts_speech"].detach().float().cpu().numpy()
                 parts.append((np.clip(speech, -1, 1) * 32767).astype("<i2").tobytes())
-        return Response(b"".join(parts), media_type="application/octet-stream")
+        return b"".join(parts)
 
 
 if __name__ == "__main__":
     (ROOT/"workspace").mkdir(exist_ok=True)
     model = AutoModel(model_dir=str(inference_directory()), fp16=torch.cuda.is_available())
+    width = int(os.getenv("TTS_BATCH_SIZE", "1"))
+    if torch.cuda.is_available() and width > 1:
+        from fast_voice import VoiceBatcher
+        batcher = VoiceBatcher(model, min(width, 8), standard, ROOT/"workspace")
     uvicorn.run(app, host="127.0.0.1", port=9880)

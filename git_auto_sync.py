@@ -12,7 +12,7 @@ BATCH = re.compile(r"batch_\d{8}T\d{12}Z_[0-9a-f]{12}")
 PROJECT_FILES = {".gitignore", ".env.example", "README.md", "requirements.txt",
                  "main.py", "common.py", "split_text.py", "analysis_engine.py", "audio_post.py",
                  "tts_client.py", "make_reference.ps1", "git_auto_sync.py", "start_tts.py",
-                 "setup_tts.ps1", "requirements-tts.txt", "test_pipeline.py"}
+                 "setup_tts.ps1", "requirements-tts.txt", "test_pipeline.py", "fast_voice.py"}
 
 
 def git(*args, cwd=ROOT, check=True):

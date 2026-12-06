@@ -18,7 +18,7 @@ from audio_post import Clip, RATE, balanced, silence
 from common import ROOT
 from git_auto_sync import PROJECT_FILES
 from split_text import chapters, decode, volumes
-from tts_client import ffmpeg
+from tts_client import ffmpeg, unusual_duration
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -80,6 +80,8 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(len(volumes(fallback)), 2)
         self.assertEqual(len(volumes("第一章\n" + "字"*100001 + "\n第二章\n乙")), 2)
         self.assertEqual(len(chapters("第一卷春天\n第一章风起\n甲\n第二章故人\n乙")), 2)
+        self.assertTrue(unusual_duration("他说完这句话便转身离开了房间。", 14))
+        self.assertFalse(unusual_duration("他说完这句话便转身离开了房间。", 3.5))
         self.assertEqual(decode(fallback.encode("gbk"))[0], fallback)
         self.assertEqual([silence("甲", "甲"), silence("甲","乙"), silence("乙","旁白")],
                          [0, 12000, 16800])
@@ -122,6 +124,9 @@ class PipelineTests(unittest.TestCase):
             cmd("git","config","user.name","Test")
             cmd("git","config","user.email","test@example.invalid")
             cmd("git","remote","add","origin",str(remote))
+            cmd(sys.executable,"main.py","--start-volume","2","--prepare-only")
+            state = json.loads((root/"state.json").read_text(encoding="utf-8"))
+            self.assertEqual([v["status"] for v in state["volumes"].values()], ["deferred", "queued"])
             aborted = cmd(sys.executable,"main.py","--limit","1","--no-sync",check=False)
             self.assertNotEqual(aborted.returncode, 0)
             self.assertEqual(len(list((root/"workspace/jobs").glob("*/wav/*.wav"))), 1)

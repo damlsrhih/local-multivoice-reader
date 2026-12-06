@@ -1,9 +1,11 @@
 import json
+import logging
 import os
 import shutil
 import subprocess
 import time
 import wave
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 
 import requests
@@ -11,6 +13,42 @@ import requests
 from common import ROOT, WORK, digest
 
 RATE = 24000
+
+
+def unusual_duration(text, seconds):
+    spoken = sum(ch.isalnum() for ch in text)
+    han = sum("\u3400" <= ch <= "\u9fff" for ch in text)
+    if han < 1 or han < spoken * 0.6:
+        return False
+    return seconds > max(3.0, spoken * 0.45 + 1.5) or (han >= 12 and seconds < han * 0.105)
+
+
+def synthesize_rows(rows, cast, folder, client):
+    """Group similar lengths for GPU decoding, then restore exact script order."""
+    width = min(8, max(1, int(os.getenv("TTS_BATCH_SIZE", "1"))))
+    if width == 1:
+        for row in rows:
+            yield row, *client.clip(row, cast.assign(row["speaker"]), folder)
+        return
+    clients = [TTSClient() for _ in range(width)]
+    with ThreadPoolExecutor(width) as pool:
+        for offset in range(0, len(rows), width*4):
+            window = rows[offset:offset+width*4]
+            voices = {r["speaker"]: cast.assign(r["speaker"]) for r in window}
+            for voice in voices.values():
+                reference(voice)
+            keys = [tuple(r[k] for k in ("speaker", "instruct", "text")) for r in window]
+            unique = dict(zip(keys, window))
+            order = sorted(unique, key=lambda key: len(key[2]))
+            results = {}
+            for begin in range(0, len(order), width):
+                group = order[begin:begin+width]
+                calls = [pool.submit(worker.clip, unique[key], voices[key[0]], folder)
+                         for worker, key in zip(clients, group)]
+                for key, call in zip(group, calls):
+                    results[key] = call.result()
+            for row, key in zip(window, keys):
+                yield row, *results[key]
 
 
 @lru_cache
@@ -136,6 +174,10 @@ class TTSClient:
                         subprocess.run([ffmpeg(), "-loglevel", "error", "-y", *raw, "-i", str(stream),
                                         "-ar", str(RATE), "-ac", "1", "-c:a", "pcm_s16le", str(tmp)],check=True)
                     n = frames(tmp)
+                    if unusual_duration(row["text"], n/RATE):
+                        logging.warning("语音时长异常，片段 %s，%.2f 秒，第 %d 次合成", target.stem, n/RATE, attempt+1)
+                        if attempt < 2:
+                            continue
                     tmp.replace(target)
                     return target, n
                 except (requests.RequestException, ValueError, subprocess.CalledProcessError) as exc:

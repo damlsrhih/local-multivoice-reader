@@ -35,6 +35,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\setup_tts.ps1
 .\.venv\Scripts\python.exe -X utf8 main.py
 # 本次仅生成一卷并暂缓推送
 .\.venv\Scripts\python.exe -X utf8 main.py --limit 1 --no-sync
+# 从队列第 8 卷开始，之前的进度可随时恢复
+.\.venv\Scripts\python.exe -X utf8 main.py --start-volume 8
 # 单独同步
 .\.venv\Scripts\python.exe -X utf8 git_auto_sync.py
 ~~~
@@ -55,6 +57,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\setup_tts.ps1
 读取顺序为 UTF-8（可带 BOM）、GB18030（含 GBK），也识别带 BOM 的 UTF-16。重复出现的同一卷名前缀用于识别章标题。缺少卷标题时，以章号重置或累计达到 100,000 字符后的下一章为界。缺少章界的长文本保留为一个逻辑章，剧本和音频阶段仍会分块。
 
 同一本书的前两个章节用于建立角色表。后续遇到新人物会补充分配。模型标注连续原文片段的说话人和情绪，程序回填原文，核对非空白字符顺序，再保存只含 speaker、instruct、text 的 JSON 数组。按 Ctrl+C 中断后，重复原命令即可沿用已验证的剧本块和 WAV。相同来源、相同内容的卷使用稳定标识，新增输入导致队列重新编号时仍可识别。
+
+在 .env 设置 START_VOLUME 可固定起始队列编号。命令行 --start-volume 优先。之前尚未完成的卷显示为 deferred，切回较早的编号即可恢复。--limit 从起始编号之后的待处理卷中计数，包含起始卷。
+
+在本机 CUDA 环境中设置 TTS_BATCH_SIZE=4，重启服务和主程序后可并行解码四句。程序按相近长度分组，使用各自的音色和上下文，按剧本顺序拼接。GPU 合成当前章时，DeepSeek 会提前处理下一章。默认 TTS_BATCH_SIZE=1 适用于串行模式。服务遇到批量加速异常时会尝试使用标准推理。语音切片时长显著异常时会自动重试，时长检查无法识别全部读音错误。
 
 音色分配优先采用 voices 中按文件名排序的独立录音。使用随项目安装的 CosyVoice 且未提供录音时，旁白默认使用随模型源码提供的中文参考音频和清亮的动漫少女声指令。其余角色使用本机已安装的桌面语音，以不同音高和语速生成参考样本。系统语音较少时，同源角色的听感可能接近。
 

@@ -1,9 +1,13 @@
 """Publish the managed project and completed batches. Journal history replacement."""
+import os
 import re
 import subprocess
 import tempfile
 import uuid
 from pathlib import Path
+
+import requests
+from dotenv import dotenv_values
 
 from common import DIST, ROOT, WORK, exclusive, read_json, save
 
@@ -16,7 +20,40 @@ PROJECT_FILES = {".gitignore", ".env.example", "README.md", "requirements.txt",
                  "setup_tts.ps1", "requirements-tts.txt", "test_pipeline.py", "fast_voice.py"}
 
 
+def require_private():
+    target = git("remote", "get-url", "--push", "--all", "origin").stdout.strip()
+    if Path(target).is_absolute() and Path(target).is_dir():
+        return  # Local bare remote used by the offline integration tests.
+    match = re.fullmatch(r"(?:https://github\.com/|git@github\.com:)([\w.-]+/[\w.-]+?)(?:\.git)?", target)
+    if not match:
+        raise RuntimeError("不能验证推送目标的私有状态，已保留本地成品。")
+    repo = match[1]
+    auth = subprocess.run(["git", "credential", "fill"], cwd=ROOT, capture_output=True,
+                          input=f"protocol=https\nhost=github.com\npath={repo}.git\n\n".encode(),
+                          env=dict(os.environ, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never"),
+                          timeout=20, check=True)
+    fields = dict(line.split(b"=", 1) for line in auth.stdout.splitlines() if b"=" in line)
+    response = requests.get("https://api.github.com/repos/" + repo, timeout=15, allow_redirects=False,
+                            headers={"Authorization": "Bearer " + fields[b"password"].decode(),
+                                     "Cache-Control": "no-cache"})
+    data = response.json() if response.status_code == 200 else {}
+    if data.get("private") is not True or data.get("full_name", "").lower() != repo.lower():
+        raise RuntimeError("GitHub 未确认仓库为私有，已暂缓同步，继续本地合成。")
+
+
+def check_index():
+    key = dotenv_values(ROOT / ".env").get("DEEPSEEK_API_KEY")
+    if not key or len(key) < 12:
+        return
+    result = subprocess.run(["git", "grep", "--cached", "-q", "-F", "-f", "-", "--"],
+                            cwd=ROOT, input=key.encode()+b"\n", capture_output=True, timeout=60)
+    if result.returncode != 1:
+        raise RuntimeError("暂存区未通过密钥检查，已阻止自动提交。")
+
+
 def git(*args, cwd=ROOT, check=True):
+    if args[0] == "push":
+        require_private()
     result = subprocess.run(["git", *args], cwd=cwd, capture_output=True, encoding="utf-8",
                             errors="replace", timeout=600 if args[0] == "push" else 120)
     if check and result.returncode != 0:
@@ -114,6 +151,7 @@ def sync(limit=LIMIT):
         subprocess.run(["git", "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"],
                        cwd=ROOT, input=("\0".join(paths)+"\0").encode(), check=True)
     git("add", "-u")
+    check_index()
     if git("diff", "--cached", "--quiet", check=False).returncode:
         git("commit", "-m", "Sync reader and completed audio batches")
     old = oid("HEAD")

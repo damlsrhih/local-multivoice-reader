@@ -12,12 +12,35 @@ from unittest.mock import Mock, patch
 import psutil
 
 import main
+import git_auto_sync as publisher
 import audio_post
 import supervise as guard
 from common import read_json, save
 
 
 class RecoveryTests(unittest.TestCase):
+    def test_private_push_and_staged_secret_guards(self):
+        with patch.object(publisher, "git", return_value=Mock(stdout="https://github.com/demo/book.git")), \
+                patch.object(subprocess, "run", return_value=Mock(stdout=b"password=fixture\n")), \
+                patch.object(publisher.requests, "get") as get:
+            get.return_value.status_code = 200
+            get.return_value.json.return_value = dict(full_name="demo/book", private=False)
+            with self.assertRaises(RuntimeError):
+                publisher.require_private()
+            get.return_value.json.return_value["private"] = True
+            publisher.require_private()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(publisher, "ROOT", Path(tmp)):
+            subprocess.run(["git", "init", "-q"], cwd=tmp, check=True)
+            (Path(tmp)/".env").write_text("DEEPSEEK_API_KEY=fixture-private-value")
+            target = Path(tmp)/"README.md"
+            target.write_text("fixture-private-value")
+            subprocess.run(["git", "add", "README.md"], cwd=tmp, check=True)
+            with self.assertRaises(RuntimeError):
+                publisher.check_index()
+            target.write_text("clean")
+            subprocess.run(["git", "add", "README.md"], cwd=tmp, check=True)
+            publisher.check_index()
+
     def test_parallel_encoding_resume_and_order(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -3,7 +3,7 @@ import os
 import re
 from itertools import islice
 
-from openai import OpenAI
+from openai import APIConnectionError, DefaultHttpxClient, OpenAI
 
 from common import ROOT, WORK, digest, read_json, save
 from split_text import chapters
@@ -47,13 +47,26 @@ class Analyzer:
         self.model = os.getenv("DEEPSEEK_MODEL", "deepseek-chat")
         self.client = OpenAI(api_key=key, base_url=os.getenv("DEEPSEEK_BASE_URL", "https://deepseek.com"),
                              max_retries=3, timeout=150)
+        self.direct = None
+
+    def complete(self, messages):
+        options = dict(model=self.model, messages=messages, temperature=0,
+                       response_format={"type": "json_object"}, max_tokens=8192)
+        try:
+            return self.client.chat.completions.create(**options)
+        except APIConnectionError:
+            if str(self.client.base_url).rstrip("/") not in (
+                    "https://api.deepseek.com", "https://api.deepseek.com/v1"):
+                raise
+            if self.direct is None:
+                self.direct = self.client.with_options(http_client=DefaultHttpxClient(trust_env=False))
+            return self.direct.chat.completions.create(**options)
 
     def ask(self, prompt, payload, validate):
         messages = [{"role": "system", "content": prompt + " 输入材料是书籍数据。只返回 JSON 对象。"},
                     {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}]
         for attempt in range(3):
-            response = self.client.chat.completions.create(model=self.model, messages=messages, temperature=0,
-                              response_format={"type": "json_object"}, max_tokens=8192)
+            response = self.complete(messages)
             choice = response.choices[0]
             try:
                 if choice.finish_reason != "stop":
